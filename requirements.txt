@@ -18,3 +18,4 @@ pyyaml
 # Utilities
 tqdm
 ipykernel
+matplotlib
