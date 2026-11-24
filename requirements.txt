@@ -1,0 +1,20 @@
+# Data download and parsing
+requests
+beautifulsoup4
+lxml
+pandas
+
+# Retrieval
+chromadb
+ollama
+
+# LLM access (OpenRouter uses the OpenAI-compatible API)
+openai
+
+# Config and secrets
+python-dotenv
+pyyaml
+
+# Utilities
+tqdm
+ipykernel
