@@ -230,3 +230,4 @@ data/processed/*
 !data/processed/.gitkeep
 chroma_db/
 results/cache/
+.vscode/
