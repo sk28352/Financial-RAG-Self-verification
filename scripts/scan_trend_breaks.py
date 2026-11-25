@@ -9,6 +9,8 @@ For each candidate company, this script:
      where growth breaks sharply from its recent trend.
 
 Flagged quarters are candidates for contradictory-evidence questions.
+The full history (back to ~2009) is computed and saved; WINDOW_START only limits
+which breaks are summarized, since questions must come from recent quarters.
 YoY growth is used instead of quarter-over-quarter growth because QoQ changes
 are dominated by seasonality (e.g., holiday quarters), which a model can predict.
 
@@ -25,7 +27,7 @@ import pandas as pd
 import requests
 from dotenv import load_dotenv
 
-# Settings
+#  Settings
 TICKERS = {
     "semiconductors": ["INTC", "AMD", "MU", "NVDA", "QCOM"],
     "healthcare": ["PFE", "MRNA", "CVS", "JNJ", "MRK"],
@@ -37,6 +39,7 @@ LOOKBACK = 3  # number of prior quarters whose YoY growth defines the "trend"
 REVENUE_TAGS = [
     "Revenues",
     "RevenueFromContractWithCustomerExcludingAssessedTax",
+    "RevenueFromContractWithCustomerIncludingAssessedTax",
     "SalesRevenueNet",
 ]
 NET_INCOME_TAGS = ["NetIncomeLoss"]
@@ -80,11 +83,17 @@ def load_company_facts(cik, headers):
     return json.loads(cache.read_text(encoding="utf-8"))
 
 
-#  Build quarterly series
-def pick_tag(facts, tags):
-    """Companies change revenue tags over time; use the one with the most recent data."""
+# Build quarterly series
+def collect_entries(facts, tags):
+    """Combine every candidate tag into one table.
+
+    Companies switch tags over time (e.g., Pfizer and Moderna changed revenue tags
+    around 2022), so using a single tag leaves gaps in older years. When several tags
+    report the same period, the tag the company used most recently wins. The tag
+    behind every value is kept so it can be audited.
+    """
     us_gaap = facts.get("facts", {}).get("us-gaap", {})
-    best_tag, best_df, best_end = None, None, ""
+    frames = []
     for tag in tags:
         entries = us_gaap.get(tag, {}).get("units", {}).get("USD")
         if not entries:
@@ -92,10 +101,40 @@ def pick_tag(facts, tags):
         df = pd.DataFrame(entries)
         if "start" not in df.columns:
             continue
-        latest = df["end"].max()
-        if latest > best_end:
-            best_tag, best_df, best_end = tag, df, latest
-    return best_tag, best_df
+        df["tag"] = tag
+        frames.append(df)
+    if not frames:
+        return None, None
+    combined = pd.concat(frames, ignore_index=True)
+    by_recency = combined.groupby("tag")["end"].max().sort_values(ascending=False)
+    combined["tag_rank"] = combined["tag"].map({t: i for i, t in enumerate(by_recency.index)})
+    return list(by_recency.index), combined
+
+
+def check_tag_overlap(entries):
+    """For periods reported under more than one tag, compare the values.
+
+    If the tags agree in every overlapping period, stitching them together is safe.
+    Returns (number of overlapping periods, list of periods where values differ by >0.5%).
+    """
+    df = entries[entries["form"].isin(["10-Q", "10-K"])].dropna(subset=["start"]).copy()
+    # One value per period per tag: the most recently filed.
+    df = df.sort_values("filed").drop_duplicates(subset=["start", "end", "tag"], keep="last")
+    overlaps, mismatches = 0, []
+    for (start, end), group in df.groupby(["start", "end"]):
+        if group["tag"].nunique() < 2:
+            continue
+        overlaps += 1
+        preferred = group.sort_values("tag_rank").iloc[0]
+        for _, other in group[group["tag"] != preferred["tag"]].iterrows():
+            base = abs(preferred["val"]) or 1
+            diff_pct = 100 * abs(preferred["val"] - other["val"]) / base
+            if diff_pct > 0.5:
+                mismatches.append(
+                    f"{start} to {end}: {preferred['tag']}={preferred['val'] / 1e6:,.0f}M vs "
+                    f"{other['tag']}={other['val'] / 1e6:,.0f}M ({diff_pct:.1f}% apart)"
+                )
+    return overlaps, mismatches
 
 
 def build_quarterly(df):
@@ -104,10 +143,12 @@ def build_quarterly(df):
     df["start"] = pd.to_datetime(df["start"])
     df["end"] = pd.to_datetime(df["end"])
     df["days"] = (df["end"] - df["start"]).dt.days
-    # The same period is often reported in several filings; keep the latest filed.
-    df = df.sort_values("filed").drop_duplicates(subset=["start", "end"], keep="last")
+    # The same period is often reported in several filings and sometimes under
+    # several tags. Keep the preferred tag first, then the most recently filed value.
+    df = df.sort_values(["tag_rank", "filed"], ascending=[True, False])
+    df = df.drop_duplicates(subset=["start", "end"], keep="first")
 
-    quarters = df[df["days"].between(75, 105)][["start", "end", "val"]].copy()
+    quarters = df[df["days"].between(75, 105)][["start", "end", "val", "tag"]].copy()
     quarters["derived_q4"] = False
 
     annual = df[df["days"].between(350, 380)]
@@ -117,7 +158,8 @@ def build_quarterly(df):
         already_have = (quarters["end"] - year["end"]).abs() <= pd.Timedelta(days=7)
         if already_have.any():
             continue
-        match = nine_months[nine_months["start"] == year["start"]]
+        # Only subtract figures reported under the same tag, so both parts measure the same thing.
+        match = nine_months[(nine_months["start"] == year["start"]) & (nine_months["tag"] == year["tag"])]
         if match.empty:
             continue
         ytd = match.iloc[0]
@@ -126,6 +168,7 @@ def build_quarterly(df):
                 "start": ytd["end"] + pd.Timedelta(days=1),
                 "end": year["end"],
                 "val": year["val"] - ytd["val"],
+                "tag": year["tag"],
                 "derived_q4": True,
             }
         )
@@ -136,7 +179,7 @@ def build_quarterly(df):
     return quarters.reset_index(drop=True)
 
 
-#  Flag trend breaks
+# Flag trend breaks
 def flag_breaks(q, metric):
     """Flag quarters whose YoY growth swings sharply away from the recent trend."""
     q = q.copy()
@@ -166,14 +209,14 @@ def flag_breaks(q, metric):
     return q
 
 
-# Main
+#  Main
 def main():
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     headers = get_headers()
     ticker_map = load_ticker_map(headers)
 
-    all_quarters, summary = [], []
+    all_quarters, summary, overlap_notes = [], [], []
     for sector, tickers in TICKERS.items():
         for ticker in tickers:
             cik = ticker_map.get(ticker)
@@ -188,10 +231,13 @@ def main():
 
             record = {"sector": sector, "ticker": ticker}
             for metric, tags in [("revenue", REVENUE_TAGS), ("net_income", NET_INCOME_TAGS)]:
-                tag, entries = pick_tag(facts, tags)
+                tags_used, entries = collect_entries(facts, tags)
                 if entries is None:
                     record[f"{metric}_breaks"] = "no data"
                     continue
+                if len(tags_used) > 1:
+                    overlaps, mismatches = check_tag_overlap(entries)
+                    overlap_notes.append((ticker, metric, tags_used, overlaps, mismatches))
                 q = flag_breaks(build_quarterly(entries), metric)
                 q.insert(0, "metric", metric)
                 q.insert(0, "ticker", ticker)
@@ -201,7 +247,7 @@ def main():
                 recent = q[q["end"] >= WINDOW_START]
                 record[f"{metric}_quarters"] = len(recent)
                 record[f"{metric}_breaks"] = int(recent["is_break"].sum())
-                record[f"{metric}_tag"] = tag
+                record[f"{metric}_tags"] = " + ".join(tags_used)
             summary.append(record)
 
     if not all_quarters:
@@ -224,6 +270,17 @@ def main():
             f"value ${r['val'] / 1e6:,.0f}M  YoY {r['yoy_pct']:+.1f}%  "
             f"trend {r['trend_pct']:+.1f}%{note}"
         )
+    print("\n=== Tag overlap check (are stitched tags consistent?) ===")
+    if not overlap_notes:
+        print("Every company used a single tag per metric; nothing to check.")
+    for ticker, metric, tags_used, overlaps, mismatches in overlap_notes:
+        status = "all agree" if not mismatches else f"{len(mismatches)} differ"
+        print(f"{ticker:5} {metric:10} tags={' + '.join(tags_used)}  overlapping periods={overlaps}  {status}")
+        for line in mismatches[:5]:
+            print(f"      {line}")
+        if len(mismatches) > 5:
+            print(f"      ... and {len(mismatches) - 5} more")
+
     print(f"\nFull quarterly data saved to {out_path}")
 
 

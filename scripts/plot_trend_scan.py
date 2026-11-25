@@ -24,7 +24,7 @@ from matplotlib.patches import Patch
 
 IN_PATH = Path("results/exploration/trend_scan.csv")
 FIG_DIR = Path("results/figures")
-COVERAGE_START = "2023Q1"  # earliest calendar quarter shown in the coverage heatmap
+HISTORY_START = "2019Q1"  # earliest calendar quarter shown in plots (pre-COVID baseline)
 WINDOW_START = pd.Timestamp("2025-01-01")  # same window as the scan script
 
 
@@ -40,8 +40,8 @@ def load():
 
 def plot_coverage(df):
     """Heatmap: 2 = reported, 1 = derived Q4, 0 = missing."""
-    df = df[df["cal_q"] >= pd.Period(COVERAGE_START, "Q")]
-    quarters = pd.period_range(COVERAGE_START, df["cal_q"].max(), freq="Q")
+    df = df[df["cal_q"] >= pd.Period(HISTORY_START, "Q")]
+    quarters = pd.period_range(HISTORY_START, df["cal_q"].max(), freq="Q")
     rows = df[["ticker", "metric"]].drop_duplicates().sort_values(["metric", "ticker"])
 
     grid = np.zeros((len(rows), len(quarters)))
@@ -51,7 +51,7 @@ def plot_coverage(df):
             j = quarters.get_loc(r["cal_q"])
             grid[i, j] = 1 if r["derived_q4"] else 2
 
-    fig, ax = plt.subplots(figsize=(12, 0.35 * len(rows) + 1.5))
+    fig, ax = plt.subplots(figsize=(16, 0.35 * len(rows) + 1.5))
     cmap = ListedColormap(["#f2c6c2", "#9ecae1", "#3182bd"])
     ax.imshow(grid, cmap=cmap, vmin=0, vmax=2, aspect="auto")
     ax.set_xticks(range(len(quarters)))
@@ -80,13 +80,13 @@ def plot_sector_trends(df, sector):
     """One row per company: revenue (left) and net income (right), in $ billions."""
     sub = df[df["sector"] == sector]
     tickers = sorted(sub["ticker"].unique())
-    fig, axes = plt.subplots(len(tickers), 2, figsize=(12, 2.4 * len(tickers)), squeeze=False)
+    fig, axes = plt.subplots(len(tickers), 2, figsize=(14, 2.4 * len(tickers)), squeeze=False)
 
     for i, ticker in enumerate(tickers):
         for j, metric in enumerate(["revenue", "net_income"]):
             ax = axes[i, j]
             s = sub[(sub["ticker"] == ticker) & (sub["metric"] == metric)].sort_values("end")
-            s = s[s["end"] >= pd.Timestamp("2023-01-01")]
+            s = s[s["cal_q"] >= pd.Period(HISTORY_START, "Q")]
             vals = s["val"] / 1e9
 
             ax.axvspan(WINDOW_START, s["end"].max() + pd.Timedelta(days=30), color="#fff4d6")
@@ -129,10 +129,10 @@ def plot_sector_trends(df, sector):
 
 def quality_report(df):
     """Print gaps, derived values, and undefined YoY growth per company and metric."""
-    print("=== Data-quality report (quarters ending 2023 onward) ===")
-    df = df[df["cal_q"] >= pd.Period(COVERAGE_START, "Q")]
+    print(f"=== Data-quality report ({HISTORY_START} onward) ===")
+    df = df[df["cal_q"] >= pd.Period(HISTORY_START, "Q")]
     last_q = df["cal_q"].max()
-    expected = pd.period_range(COVERAGE_START, last_q, freq="Q")
+    expected = pd.period_range(HISTORY_START, last_q, freq="Q")
     for (ticker, metric), s in df.groupby(["ticker", "metric"]):
         present = set(s["cal_q"])
         # Allow the most recent quarter to be missing: some companies haven't filed it yet.
@@ -143,6 +143,10 @@ def quality_report(df):
             f"missing={missing if missing else 'none'}  "
             f"undefined YoY in window={len(undefined_yoy)}"
         )
+        if "tag" in s.columns and s["tag"].nunique() > 1:
+            spans = s.groupby("tag")["cal_q"].agg(["min", "max"])
+            for tag, row in spans.iterrows():
+                print(f"      tag {tag}: {row['min']} to {row['max']}")
     print(
         "\nNote: undefined YoY means last year's value was zero or negative, so a "
         "percentage change isn't meaningful. That is a property of the data, not a gap."
