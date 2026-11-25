@@ -27,7 +27,7 @@ import pandas as pd
 import requests
 from dotenv import load_dotenv
 
-#  Settings
+# ---------------------------------------------------------------- Settings
 TICKERS = {
     "semiconductors": ["INTC", "AMD", "MU", "NVDA", "QCOM"],
     "healthcare": ["PFE", "MRNA", "CVS", "JNJ", "MRK"],
@@ -48,7 +48,7 @@ RAW_DIR = Path("data/raw/xbrl")
 OUT_DIR = Path("results/exploration")
 
 
-#  Download
+# ---------------------------------------------------------------- Download
 def get_headers():
     """SEC requires a User-Agent with your name and email on every request."""
     load_dotenv()
@@ -83,7 +83,7 @@ def load_company_facts(cik, headers):
     return json.loads(cache.read_text(encoding="utf-8"))
 
 
-# Build quarterly series
+# ---------------------------------------------------------------- Build quarterly series
 def collect_entries(facts, tags):
     """Combine every candidate tag into one table.
 
@@ -138,17 +138,32 @@ def check_tag_overlap(entries):
 
 
 def build_quarterly(df):
-    """Turn raw XBRL entries into one value per fiscal quarter, deriving Q4."""
+    """Turn raw XBRL entries into one value per fiscal quarter, deriving Q4.
+
+    Values are taken AS ORIGINALLY REPORTED (earliest filing), not as later restated.
+    Companies restate past numbers after events like spin-offs (e.g., J&J after Kenvue),
+    and mixing a restated annual total with an original nine-month total produces a
+    wrong Q4. Original values also match the filings our RAG system will retrieve.
+    A quarter is marked `restated` when a later filing changed its value by more than 1%.
+    """
     df = df[df["form"].isin(["10-Q", "10-K"])].dropna(subset=["start"]).copy()
     df["start"] = pd.to_datetime(df["start"])
     df["end"] = pd.to_datetime(df["end"])
     df["days"] = (df["end"] - df["start"]).dt.days
-    # The same period is often reported in several filings and sometimes under
-    # several tags. Keep the preferred tag first, then the most recently filed value.
-    df = df.sort_values(["tag_rank", "filed"], ascending=[True, False])
-    df = df.drop_duplicates(subset=["start", "end"], keep="first")
+    df = df.sort_values(["tag_rank", "filed"], ascending=[True, True])
 
-    quarters = df[df["days"].between(75, 105)][["start", "end", "val", "tag"]].copy()
+    # Detect restatements: compare each period's first and last reported value (same tag).
+    first = df.drop_duplicates(subset=["start", "end", "tag"], keep="first")
+    last = df.drop_duplicates(subset=["start", "end", "tag"], keep="last")
+    merged = first.merge(last[["start", "end", "tag", "val"]], on=["start", "end", "tag"], suffixes=("", "_latest"))
+    base = merged["val"].abs().where(merged["val"] != 0, 1)
+    merged["restated"] = (merged["val"] - merged["val_latest"]).abs() / base > 0.01
+
+    # One row per period: preferred tag first, then the original (earliest) filing.
+    df = merged.sort_values(["tag_rank", "filed"]).drop_duplicates(subset=["start", "end"], keep="first")
+
+    cols = ["start", "end", "val", "tag", "restated"]
+    quarters = df[df["days"].between(75, 105)][cols].copy()
     quarters["derived_q4"] = False
 
     annual = df[df["days"].between(350, 380)]
@@ -169,6 +184,7 @@ def build_quarterly(df):
                 "end": year["end"],
                 "val": year["val"] - ytd["val"],
                 "tag": year["tag"],
+                "restated": bool(year["restated"] or ytd["restated"]),
                 "derived_q4": True,
             }
         )
@@ -179,7 +195,7 @@ def build_quarterly(df):
     return quarters.reset_index(drop=True)
 
 
-# Flag trend breaks
+# ---------------------------------------------------------------- Flag trend breaks
 def flag_breaks(q, metric):
     """Flag quarters whose YoY growth swings sharply away from the recent trend."""
     q = q.copy()
@@ -209,7 +225,7 @@ def flag_breaks(q, metric):
     return q
 
 
-#  Main
+# ---------------------------------------------------------------- Main
 def main():
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -247,6 +263,7 @@ def main():
                 recent = q[q["end"] >= WINDOW_START]
                 record[f"{metric}_quarters"] = len(recent)
                 record[f"{metric}_breaks"] = int(recent["is_break"].sum())
+                record[f"{metric}_restated"] = int(recent["restated"].sum())
                 record[f"{metric}_tags"] = " + ".join(tags_used)
             summary.append(record)
 
@@ -265,6 +282,8 @@ def main():
     breaks = combined[(combined["end"] >= WINDOW_START) & combined["is_break"]]
     for _, r in breaks.iterrows():
         note = " (profit/loss flip)" if r["sign_flip"] else ""
+        if r["restated"]:
+            note += " [value later restated]"
         print(
             f"{r['ticker']:5} {r['metric']:10} quarter ending {r['end'].date()}  "
             f"value ${r['val'] / 1e6:,.0f}M  YoY {r['yoy_pct']:+.1f}%  "

@@ -99,6 +99,12 @@ def plot_sector_trends(df, sector):
                 s["end"][~reported], vals[~reported],
                 facecolors="white", edgecolors="#3182bd", s=22, zorder=3,
             )
+            if "restated" in s.columns:
+                restated = s["restated"].astype(bool)
+                ax.scatter(
+                    s["end"][restated], vals[restated],
+                    facecolors="none", edgecolors="#ff7f0e", marker="s", s=60, zorder=4,
+                )
             flagged = s["is_break"] & (s["end"] >= WINDOW_START)
             ax.scatter(
                 s["end"][flagged], vals[flagged],
@@ -115,9 +121,11 @@ def plot_sector_trends(df, sector):
             plt.Line2D([], [], markerfacecolor="white", markeredgecolor="#3182bd",
                        marker="o", linestyle="", label="Derived Q4"),
             plt.Line2D([], [], color="#d62728", marker="x", linestyle="", label="Flagged break"),
+            plt.Line2D([], [], markerfacecolor="none", markeredgecolor="#ff7f0e",
+                       marker="s", linestyle="", label="Later restated"),
             Patch(color="#fff4d6", label="Question window (2025+)"),
         ],
-        loc="upper center", ncol=4, fontsize=8, bbox_to_anchor=(0.5, 1.0),
+        loc="upper center", ncol=5, fontsize=8, bbox_to_anchor=(0.5, 1.0),
     )
     fig.suptitle(f"{sector.capitalize()}: quarterly results", y=1.02, fontsize=11)
     fig.tight_layout()
@@ -138,10 +146,11 @@ def quality_report(df):
         # Allow the most recent quarter to be missing: some companies haven't filed it yet.
         missing = [str(q) for q in expected if q not in present and q != last_q]
         undefined_yoy = s[s["yoy_pct"].isna() & (s["end"] >= WINDOW_START)]
+        restated_window = int(s.loc[s["end"] >= WINDOW_START, "restated"].sum()) if "restated" in s.columns else 0
         print(
             f"{ticker:5} {metric:10}  quarters={len(s):2}  derived_q4={int(s['derived_q4'].sum())}  "
             f"missing={missing if missing else 'none'}  "
-            f"undefined YoY in window={len(undefined_yoy)}"
+            f"undefined YoY in window={len(undefined_yoy)}  restated in window={restated_window}"
         )
         if "tag" in s.columns and s["tag"].nunique() > 1:
             spans = s.groupby("tag")["cal_q"].agg(["min", "max"])
