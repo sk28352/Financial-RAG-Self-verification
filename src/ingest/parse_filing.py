@@ -43,6 +43,9 @@ SECTION_RE = re.compile(r"^(PART\s+[IV]+\b|Item\s+\d+[A-C]?\.)", re.IGNORECASE)
 UNIT_RE = re.compile(r"in\s+(millions|thousands|billions)", re.IGNORECASE)
 PER_SHARE_RE = re.compile(r"per\s+(common\s+)?share", re.IGNORECASE)
 EQUITY_RE = re.compile(r"equity", re.IGNORECASE)
+NON_FINANCIAL_RE = re.compile(r"incorporated by reference|exhibit (number|index|no)|exhibits?\b.{0,40}description")
+JUNK_LABEL_RE = re.compile(r"^(19|20)\d\d annual report$|^page\b", re.IGNORECASE)
+RATE_LABEL_RE = re.compile(r"\brate\b|margin|percent|yield|\bratio\b", re.IGNORECASE)
 RUNNING_HEADERS = {"index to consolidated financial statements"}
 PAGE_NUMBER_RE = re.compile(r"^-?\s*\d{1,3}\s*-?$")  # page footers like "- 3 -"
 PERIOD_WORDS_RE = re.compile(
@@ -77,6 +80,19 @@ def parse_number(cell, next_cell=""):
     return value, display
 
 
+def find_units(text):
+    """All dollar-unit mentions ("in millions") in text, skipping ones about share counts
+    such as "shares in thousands" or "in millions of shares"."""
+    found = []
+    for m in UNIT_RE.finditer(text):
+        before = text[max(0, m.start() - 15):m.start()].lower()
+        after = text[m.end():m.end() + 12].lower()
+        if "share" in before or after.lstrip().startswith(("of shares", "shares")):
+            continue
+        found.append(m.group(1).lower())
+    return found
+
+
 def is_year(cell):
     return bool(re.fullmatch(r"(19|20)\d\d", cell.replace(" ", "")))
 
@@ -104,21 +120,26 @@ def parse_table(table, context_text, fallback_unit=None):
     data_started = False
     section_prefix = ""
     table_text = clean(table.get_text(" "))
-    unit_match = UNIT_RE.search(table_text) or UNIT_RE.search(context_text)
+    stated_units = find_units(table_text[:400]) or find_units(context_text)
+    unit_match = bool(stated_units)
     if unit_match:
-        unit = f"USD {unit_match.group(1).lower()}"
+        unit = f"USD {stated_units[0]}"
     elif fallback_unit:
-        unit = f"{fallback_unit} (inferred from earlier in the filing)"
+        unit = f"{fallback_unit} (inferred: the unit this filing uses most)"
     else:
         unit = "units not stated"
     if unit_match and "per share" in (table_text + context_text).lower():
         unit += " (except per-share amounts)"
 
-    header_text = table_text[:400]
-    if "page no" in header_text.lower():
-        return "skip"  # table of contents
+    header_text = table_text[:400].lower()
+    if re.search(r"\bpage\b", header_text) or "employer identification" in header_text:
+        return "skip"  # table of contents or cover page
+    if NON_FINANCIAL_RE.search(header_text + " " + context_text.lower()[-300:]):
+        return None  # exhibit index and similar lists: keep as plain text
     if not unit_match and not PERIOD_WORDS_RE.search(header_text):
-        return None  # no units and no periods: a layout or list table (e.g., exhibits), keep as text
+        return None  # no units and no periods: a layout or list table, keep as text
+    if "retained earnings" in table_text[:800].lower() and "treasury" in table_text[:800].lower():
+        return None  # equity statement: uneven stacked headers, keep as plain text
 
     for tr in rows:
         plain = expand_row(tr, repeat=False)
@@ -135,6 +156,8 @@ def parse_table(table, context_text, fallback_unit=None):
                 values.append((i, parsed))
         label_cells = [c for c in plain if c and parse_number(c) is None and c not in {")", "%", ")%", "$"}]
         label = label_cells[0] if label_cells else ""
+        if JUNK_LABEL_RE.search(label):
+            continue  # page footers that live inside tables, e.g. "2025 Annual Report | 61"
 
         only_years = values and all(is_year(plain[i]) for i, _ in values)
         if not values or only_years:
@@ -159,6 +182,8 @@ def parse_table(table, context_text, fallback_unit=None):
             cols.append((col, value, display))
         if not cols:
             continue
+        if len(cols) == 1 and cols[0][0] == "column 1":
+            cols = [("amount", cols[0][1], cols[0][2])]  # single unlabeled value column
         if len(cols) > 4:
             # Wide tables (equity statements, fair-value grids) are full of dashes; drop those zeros.
             kept = [c for c in cols if c[2] != "0" or c[1] != 0]
@@ -172,8 +197,11 @@ def parse_table(table, context_text, fallback_unit=None):
             full_label = f"{section_prefix} > {label}"
         # Check the full label: per-share rows are often "Basic"/"Diluted" under a
         # "Net income per share" heading row.
-        if all(d.endswith("%") for _, _, d in cols):
+        small = all(abs(v) <= 100 for _, v, _ in cols)
+        if all(d.endswith("%") for _, _, d in cols) or (small and any(d.endswith("%") for _, _, d in cols)):
             row_unit = "percent"
+        elif small and not unit_match and RATE_LABEL_RE.search(full_label):
+            row_unit = "percent (likely; rate shown without % sign)"
         elif PER_SHARE_RE.search(full_label):
             row_unit = "USD per share"
         else:
@@ -238,18 +266,18 @@ def parse_filing(path, ticker, form, report_date):
     blocks, section = [], ""
     recent_text = []  # text blocks seen since the previous table (title and unit context)
     heading, heading_age = "", 0  # most recent heading-like line, and text blocks since it
-    section_unit, filing_unit = None, None  # last unit mentioned in this section / the filing
+    # Default unit for tables that don't state one: the dollar unit this filing mentions
+    # most often. (Taking the last "in thousands" mentioned anywhere was unreliable:
+    # phrases like "shares in thousands" made millions tables look like thousands.)
+    stated = Counter(find_units(clean(soup.get_text(" "))))
+    filing_unit = f"USD {stated.most_common(1)[0][0]}" if stated else None
     table_id = 0
     for el in soup.find_all(BLOCK_TAGS):
         if el.find_parent("table"):
             continue  # handled as part of its table
         if el.name == "table":
             context = " ".join(recent_text[-2:])
-            table_unit = UNIT_RE.search(clean(el.get_text(" "))[:400])
-            records = parse_table(el, context, section_unit or filing_unit)
-            if table_unit:
-                section_unit = f"USD {table_unit.group(1).lower()}"
-                filing_unit = filing_unit or section_unit
+            records = parse_table(el, context, filing_unit)
             if records == "skip":
                 recent_text = []
                 continue
@@ -277,11 +305,7 @@ def parse_filing(path, ticker, form, report_date):
                 or text.lower().startswith("see accompanying notes")):
             continue
         if SECTION_RE.match(text) and len(text) < 200:
-            section, section_unit, heading = text, None, ""
-        unit_mention = UNIT_RE.search(text)
-        if unit_mention:
-            section_unit = f"USD {unit_mention.group(1).lower()}"
-            filing_unit = filing_unit or section_unit
+            section, heading = text, ""
         heading_age += 1
         if is_heading(text):
             heading, heading_age = text, 0
