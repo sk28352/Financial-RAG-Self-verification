@@ -45,6 +45,10 @@ PER_SHARE_RE = re.compile(r"per\s+(common\s+)?share", re.IGNORECASE)
 EQUITY_RE = re.compile(r"equity", re.IGNORECASE)
 NON_FINANCIAL_RE = re.compile(r"incorporated by reference|exhibit (number|index|no)|exhibits?\b.{0,40}description")
 JUNK_LABEL_RE = re.compile(r"^(19|20)\d\d annual report$|^page\b", re.IGNORECASE)
+SHARE_TABLE_RE = re.compile(
+    r"\bRSUs?\b|restricted stock|stock units|stock options|options outstanding|shares withheld",
+    re.IGNORECASE,
+)
 RATE_LABEL_RE = re.compile(r"\brate\b|margin|percent|yield|\bratio\b", re.IGNORECASE)
 RUNNING_HEADERS = {"index to consolidated financial statements"}
 PAGE_NUMBER_RE = re.compile(r"^-?\s*\d{1,3}\s*-?$")  # page footers like "- 3 -"
@@ -156,6 +160,10 @@ def parse_table(table, context_text, fallback_unit=None):
                 values.append((i, parsed))
         label_cells = [c for c in plain if c and parse_number(c) is None and c not in {")", "%", ")%", "$"}]
         label = label_cells[0] if label_cells else ""
+        # Maturity schedules use a year as the row label ("2026 | 1,152"); don't treat it as a value.
+        if not label and len(values) > 1 and is_year(plain[values[0][0]]):
+            label = plain[values[0][0]]
+            values = values[1:]
         if JUNK_LABEL_RE.search(label):
             continue  # page footers that live inside tables, e.g. "2025 Annual Report | 61"
 
@@ -204,6 +212,10 @@ def parse_table(table, context_text, fallback_unit=None):
             row_unit = "percent (likely; rate shown without % sign)"
         elif PER_SHARE_RE.search(full_label):
             row_unit = "USD per share"
+        elif SHARE_TABLE_RE.search(context_text[-300:]):
+            scale = re.search(r"millions|thousands|billions", unit)
+            row_unit = (f"{scale.group(0)} of shares or units (dollar amounts are per share or unit)"
+                        if scale else unit)
         else:
             row_unit = unit
         records.append({"label": full_label, "unit": row_unit, "cols": cols})
