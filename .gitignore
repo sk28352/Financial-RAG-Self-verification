@@ -231,3 +231,4 @@ data/processed/*
 chroma_db/
 results/cache/
 .vscode/
+results/exploration/parse_preview_*.md
