@@ -9,7 +9,9 @@ model and condition is written to results/runs/<split>/.
 
 Run from the repo root (Ollama running, OPENROUTER_API_KEY in .env):
     python scripts/run_baselines.py --split dev
-    python scripts/run_baselines.py --split dev --models qwen/qwen3-32b qwen/qwen3-8b deepseek/deepseek-v4-flash
+    python scripts/run_baselines.py --split dev --models qwen/qwen3-32b deepseek/deepseek-v4-flash
+    python scripts/run_baselines.py --split test --models qwen/qwen3-32b deepseek/deepseek-v4-flash
+      (test results are saved but not summarized until Step 8; add --show-results then)
 """
 
 import argparse
@@ -48,6 +50,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--split", default="dev", choices=["dev", "test"])
     ap.add_argument("--models", nargs="+", default=["qwen/qwen3-32b"])
+    ap.add_argument("--show-results", action="store_true",
+                    help="print summary tables for the test split (hidden by default until Step 8)")
     args = ap.parse_args()
 
     questions = [json.loads(l) for l in (GOLD / f"{args.split}.jsonl").open(encoding="utf-8")]
@@ -66,8 +70,25 @@ def main():
 
     summary = []
     for model in args.models:
-        slug = model.replace("/", "_")
-        for condition in ["closed_book", "static"]:
+        try:
+            summary.extend(run_model(model, questions, retrieved, out_dir))
+        except RuntimeError as err:
+            print(f"\nSkipping {model}: {err}\n")
+    if not summary:
+        raise SystemExit("No model produced results.")
+    if args.split == "test" and not args.show_results:
+        # Lock responses into the cache without looking at them, so test results can't
+        # influence how the agent is built. Analyze them in Step 8.
+        print(f"\nSaved {len(summary)} test-set results to {out_dir} (summary hidden until Step 8).")
+        return
+    report(pd.DataFrame(summary), out_dir)
+
+
+def run_model(model, questions, retrieved, out_dir):
+    """Run both conditions for one model; return its records."""
+    slug = model.replace("/", "_")
+    all_records = []
+    for condition in ["closed_book", "static"]:
             records = []
             for q in tqdm(questions, desc=f"{model} {condition}"):
                 if condition == "closed_book":
@@ -94,9 +115,12 @@ def main():
             with path.open("w", encoding="utf-8") as fh:
                 for r in records:
                     fh.write(json.dumps(r) + "\n")
-            summary.extend(records)
+            all_records.extend(records)
+    return all_records
 
-    df = pd.DataFrame(summary)
+
+def report(df, out_dir):
+    """Print the summary tables."""
     pct = lambda s: (100 * s).round(0).astype(int).astype(str) + "%"  # noqa: E731
     print("\n=== Outcomes (share of questions) ===")
     table = pd.crosstab([df["model"], df["condition"]], df["outcome"], normalize="index")

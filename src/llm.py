@@ -51,8 +51,11 @@ def chat(model, messages, temperature=0.0, max_tokens=400, use_cache=True):
             )
             latency = time.time() - started
             break
-        except Exception as err:  # network hiccups, rate limits
-            last_error = err
+        except Exception as err:
+            # Errors like "model not found" or "bad key" won't fix themselves; stop right away.
+            if getattr(err, "status_code", None) in (400, 401, 403, 404):
+                raise RuntimeError(f"LLM call rejected ({err.status_code}): {err}") from err
+            last_error = err  # network hiccups, rate limits: wait and retry
             time.sleep(2 ** attempt)
     else:
         raise RuntimeError(f"LLM call failed after retries: {last_error}")
