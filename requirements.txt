@@ -20,3 +20,8 @@ pyyaml
 tqdm
 ipykernel
 matplotlib
+
+# Agent,verifying
+langgraph
+torch
+transformers
