@@ -5,7 +5,9 @@ OpenRouter LLM client with caching and logging.
   so rerunning an experiment is free and gives identical results.
 - Each result records tokens, latency, cost (when OpenRouter reports it) and which
   provider served the request, for the methodology section.
-- Temperature 0 and "thinking" disabled, so runs are as deterministic as possible.
+- Temperature 0 and "thinking" disabled by default, so runs are as deterministic as possible.
+- `sample` distinguishes repeated draws at temperature > 0 (self-consistency), so each
+  draw gets its own cache entry.
 """
 
 import hashlib
@@ -33,9 +35,11 @@ def client():
     return _client
 
 
-def chat(model, messages, temperature=0.0, max_tokens=400, use_cache=True):
+def chat(model, messages, temperature=0.0, max_tokens=400, use_cache=True, sample=0):
     """Send a chat request; return a dict with text, tokens, latency, cost, provider."""
     settings = {"model": model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens}
+    if sample:
+        settings["sample"] = sample  # sample 0 keeps the same cache key as before
     key = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
     path = CACHE_DIR / f"{key}.json"
     if use_cache and path.exists():
