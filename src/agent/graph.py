@@ -27,10 +27,10 @@ from typing import Annotated, Any, Optional, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from src.evaluation.scoring import parse_answer
+from src.evaluation.scoring import contains_number, parse_answer, parse_number
 from src.llm import chat
 from src.prompts import ABSTAIN, answer_messages
-from src.prompts_agent import revise_messages, rewrite_messages
+from src.prompts_agent import extract_values_messages, revise_messages, rewrite_messages
 
 MAX_RETRIES = 2
 FALLBACK_CHUNKS = 3  # verify against the top 3 when the model cites nothing usable
@@ -68,6 +68,23 @@ def build_claim(question, parsed):
     body = re.sub(r"^Did\s+", "", q).rstrip("?")
     verb = "increased" if parsed == "increase" else "decreased"
     return body.replace(" increase or decrease ", f" {verb} ", 1) + "."
+
+
+def value_claim_for_direction(question, value):
+    """'Did X for the quarter ended Y increase or decrease ...?' -> 'X for the quarter ended Y was V million USD.'"""
+    body = re.sub(r"^Did\s+", "", question["question"].strip())
+    subject = body.split(" increase or decrease ", 1)[0]
+    number = f"{value:,.0f}" if float(value).is_integer() else f"{value:,.2f}"
+    return f"{subject} was {number} million USD."
+
+
+def parse_values(response):
+    """Read CURRENT and PRIOR from an extraction reply; None if either is missing."""
+    found = {}
+    for key in ("CURRENT", "PRIOR"):
+        m = re.search(rf"{key}:\s*(.+)", response or "", flags=re.IGNORECASE)
+        found[key] = parse_number(m.group(1)) if m else None
+    return found["CURRENT"], found["PRIOR"]
 
 
 def cited_chunks(response, chunks):
@@ -118,7 +135,29 @@ def build_agent(model, retriever, verifier, verifier_kind="nli"):
             return {"verdict": {"supported": False}, "reason": reason, "claim": None,
                     "steps": [{"node": "verify", "skipped": reason}]}
         started = time.time()
-        if verifier_kind == "nli":
+        extra_tokens, extra_seconds = 0, 0.0
+        if verifier_kind == "nli_decomp" and q["question_type"] == "direction":
+            # Decomposed check: NLI cannot compare two numbers, so verify the parts it can check.
+            r = chat(model, extract_values_messages(q, state["chunks"]))
+            extra_tokens = (r["prompt_tokens"] or 0) + (r["completion_tokens"] or 0)
+            extra_seconds = r["latency_s"] or 0.0
+            current, prior = parse_values(r["text"])
+            idx = cited_chunks(r["text"], state["chunks"])
+            texts = [state["chunks"][i]["text"] for i in idx]
+            if current is None or prior is None or current == prior:
+                v = {"supported": False, "best_entailment": 0.0, "values": [current, prior], "why": "values missing"}
+                claim = None
+            else:
+                claim = value_claim_for_direction(q, current)
+                v = verifier.verify(claim, texts)
+                implied = "increase" if current > prior else "decrease"
+                v["values"] = [current, prior]
+                v["direction_matches"] = implied == state["parsed"]
+                v["prior_grounded"] = any(contains_number(t, prior) for t in texts)
+                v["supported"] = bool(v["supported"] and v["direction_matches"] and v["prior_grounded"])
+            v["checked_chunks"] = idx
+            v["extract_response"] = r["text"]
+        elif verifier_kind in ("nli", "nli_decomp"):
             claim = build_claim(q, state["parsed"])
             idx = cited_chunks(state["response"], state["chunks"])
             v = verifier.verify(claim, [state["chunks"][i]["text"] for i in idx])
@@ -126,9 +165,10 @@ def build_agent(model, retriever, verifier, verifier_kind="nli"):
         else:
             claim = None
             v = verifier.verify(model, state["messages"], q, state["parsed"])
-        seconds = round(time.time() - started, 2)
+        seconds = round(time.time() - started - extra_seconds, 2)
         return {"verdict": v, "claim": claim, "reason": "supported" if v["supported"] else "unsupported",
-                "verify_seconds": seconds, "tokens": v.get("tokens", 0),
+                "verify_seconds": max(seconds, 0.0), "tokens": v.get("tokens", 0) + extra_tokens,
+                "llm_seconds": extra_seconds,
                 "steps": [{"node": "verify", "claim": claim, **v}]}
 
     def route(state):

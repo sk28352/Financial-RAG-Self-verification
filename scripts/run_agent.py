@@ -14,6 +14,7 @@ Every LLM call and NLI score is cached, so reruns and threshold changes are chea
 Run from the repo root (Ollama running, OPENROUTER_API_KEY in .env):
     python scripts/run_agent.py --split dev --models qwen/qwen3-32b
     python scripts/run_agent.py --split dev --thresholds 0.3 0.5 0.7     # tune on dev only
+    python scripts/run_agent.py --split dev --verifier nli               # first version, NLI on every claim
     python scripts/run_agent.py --split dev --verifier selfconsistency
     python scripts/run_agent.py --split test --threshold 0.5 --models <all four>   # summary hidden
 """
@@ -50,7 +51,7 @@ def probe_labels(split, slug):
 
 
 def make_verifier(kind, threshold):
-    if kind == "nli":
+    if kind in ("nli", "nli_decomp"):
         from src.verifiers.nli import NLIVerifier
         return NLIVerifier(threshold=threshold)
     from src.verifiers.self_consistency import SelfConsistencyVerifier
@@ -123,13 +124,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--split", default="dev", choices=["dev", "test"])
     ap.add_argument("--models", nargs="+", default=MODELS)
-    ap.add_argument("--verifier", default="nli", choices=["nli", "selfconsistency"])
+    ap.add_argument("--verifier", default="nli_decomp", choices=["nli_decomp", "nli", "selfconsistency"],
+                    help="nli_decomp (default): NLI with decomposed checks for direction answers; "
+                         "nli: the first version, NLI on every claim directly; selfconsistency: sampling")
     ap.add_argument("--threshold", type=float, default=None)
     ap.add_argument("--thresholds", type=float, nargs="+", default=None, help="several thresholds (dev only)")
     ap.add_argument("--show-results", action="store_true", help="print summaries for the test split")
     args = ap.parse_args()
 
-    default = 0.5 if args.verifier == "nli" else 0.6
+    default = 0.6 if args.verifier == "selfconsistency" else 0.5
     thresholds = args.thresholds or [args.threshold if args.threshold is not None else default]
     if args.split == "test" and len(thresholds) > 1:
         raise SystemExit("Tune thresholds on dev only; pass a single --threshold for test.")

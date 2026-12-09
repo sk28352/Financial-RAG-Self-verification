@@ -39,3 +39,18 @@ def revise_messages(question, chunks, previous_answer, reason):
                 f"answer, reply {ABSTAIN}.")
     messages[1] = {"role": "user", "content": messages[1]["content"] + feedback}
     return messages
+
+
+def extract_values_messages(question, chunks):
+    """For a direction question: ask which two values were compared, so each can be checked."""
+    messages = answer_messages(question, chunks)
+    fmt = ("From the excerpts, give the two values this comparison depends on, in USD millions "
+           "(negative for a loss): the value for the period asked about, and the value for the "
+           "comparison period.\n"
+           "Reply in exactly this format:\n"
+           "EVIDENCE: <numbers of the excerpts you used, e.g. 2, 5>\n"
+           "CURRENT: <number>\n"
+           f"PRIOR: <number>\nIf the excerpts do not contain both values, reply {ABSTAIN}.")
+    content = messages[1]["content"].rsplit("\n\nReply in exactly this format:", 1)[0]
+    messages[1] = {"role": "user", "content": content + "\n\n" + fmt}
+    return messages
