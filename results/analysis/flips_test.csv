@@ -19,6 +19,16 @@ agent_nli,qwen/qwen3-32b,consistent,53,47,2,16,0.3404255319148936,2
 agent_nli,qwen/qwen3-32b,contradictory,48,46,1,7,0.15217391304347827,1
 agent_nli,ALL,consistent,214,191,9,51,0.2670157068062827,8
 agent_nli,ALL,contradictory,190,179,5,37,0.20670391061452514,4
+agent_retry_only,anthropic/claude-haiku-5.5,consistent,59,52,7,0,0.0,6
+agent_retry_only,anthropic/claude-haiku-5.5,contradictory,42,38,3,0,0.0,2
+agent_retry_only,deepseek/deepseek-v4-flash,consistent,55,50,3,0,0.0,3
+agent_retry_only,deepseek/deepseek-v4-flash,contradictory,46,44,1,0,0.0,1
+agent_retry_only,openai/gpt-4o-mini,consistent,47,42,4,0,0.0,4
+agent_retry_only,openai/gpt-4o-mini,contradictory,54,51,1,0,0.0,1
+agent_retry_only,qwen/qwen3-32b,consistent,53,47,4,0,0.0,4
+agent_retry_only,qwen/qwen3-32b,contradictory,48,46,1,0,0.0,1
+agent_retry_only,ALL,consistent,214,191,18,0,0.0,17
+agent_retry_only,ALL,contradictory,190,179,6,0,0.0,5
 agent_selfconsistency,anthropic/claude-haiku-5.5,consistent,59,52,7,0,0.0,6
 agent_selfconsistency,anthropic/claude-haiku-5.5,contradictory,42,38,3,0,0.0,2
 agent_selfconsistency,deepseek/deepseek-v4-flash,consistent,55,50,3,0,0.0,3

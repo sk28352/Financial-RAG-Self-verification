@@ -34,7 +34,8 @@ RUNS, OUT, FIG = Path("results/runs"), Path("results/analysis"), Path("results/f
 HALLUCINATED = ("incorrect", "partial")
 SEED, N_BOOT = 42, 2000
 CONDITION_NAMES = {"static": "Static RAG", "agent_nli_decomp": "Agent: decomposed NLI",
-                   "agent_nli": "Agent: naive NLI", "agent_selfconsistency": "Agent: self-consistency"}
+                   "agent_nli": "Agent: naive NLI", "agent_selfconsistency": "Agent: self-consistency",
+                   "agent_retry_only": "Agent: retry only (no verifier)"}
 
 
 def load(split):
@@ -86,7 +87,7 @@ def paired(df, condition):
     """Static vs one condition on the same (model, id) pairs."""
     s = df[df["condition"] == "static"].set_index(["model", "id"])
     a = df[df["condition"] == condition].set_index(["model", "id"])
-    both = s.join(a, lsuffix="_s", rsuffix="_a", how="inner")
+    both = s.add_suffix("_s").join(a.add_suffix("_a"), how="inner")
     return both.reset_index()
 
 
@@ -146,12 +147,12 @@ def plot_main(summary, split):
     order = [c for c in CONDITION_NAMES if c in summary["condition"].unique()]
     models = sorted(summary["model"].unique())
     x, w = np.arange(len(models)), 0.8 / len(order)
-    colors = ["#9AA0A6", "#654C70", "#B49BC0", "#2A7F8C"]
+    colors = ["#9AA0A6", "#654C70", "#B49BC0", "#2A7F8C", "#D9A441"]
     fig, axes = plt.subplots(1, 2, figsize=(12, 4.2), dpi=200)
     for ax, metric, title in [(axes[0], "correct", "Correct answers"), (axes[1], "hallucinated", "Hallucinated answers")]:
         for k, cond in enumerate(order):
             vals = [summary[(summary.model == m) & (summary.condition == cond)][metric].mean() for m in models]
-            bars = ax.bar(x + (k - (len(order) - 1) / 2) * w, vals, w, label=CONDITION_NAMES[cond], color=colors[k % 4])
+            bars = ax.bar(x + (k - (len(order) - 1) / 2) * w, vals, w, label=CONDITION_NAMES[cond], color=colors[k % len(colors)])
             for b, v in zip(bars, vals):
                 ax.text(b.get_x() + b.get_width() / 2, v + 0.01, f"{v:.0%}", ha="center", fontsize=7)
         ax.set_xticks(x)

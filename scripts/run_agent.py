@@ -51,6 +51,8 @@ def probe_labels(split, slug):
 
 
 def make_verifier(kind, threshold):
+    if kind == "retry_only":
+        return None
     if kind in ("nli", "nli_decomp"):
         from src.verifiers.nli import NLIVerifier
         return NLIVerifier(threshold=threshold)
@@ -124,15 +126,16 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--split", default="dev", choices=["dev", "test"])
     ap.add_argument("--models", nargs="+", default=MODELS)
-    ap.add_argument("--verifier", default="nli_decomp", choices=["nli_decomp", "nli", "selfconsistency"],
+    ap.add_argument("--verifier", default="nli_decomp", choices=["nli_decomp", "nli", "selfconsistency", "retry_only"],
                     help="nli_decomp (default): NLI with decomposed checks for direction answers; "
-                         "nli: the first version, NLI on every claim directly; selfconsistency: sampling")
+                         "nli: the first version, NLI on every claim directly; selfconsistency: sampling; "
+                         "retry_only: no verification, re-retrieve only when the model abstains (ablation)")
     ap.add_argument("--threshold", type=float, default=None)
     ap.add_argument("--thresholds", type=float, nargs="+", default=None, help="several thresholds (dev only)")
     ap.add_argument("--show-results", action="store_true", help="print summaries for the test split")
     args = ap.parse_args()
 
-    default = 0.6 if args.verifier == "selfconsistency" else 0.5
+    default = {"selfconsistency": 0.6, "retry_only": 0.0}.get(args.verifier, 0.5)
     thresholds = args.thresholds or [args.threshold if args.threshold is not None else default]
     if args.split == "test" and len(thresholds) > 1:
         raise SystemExit("Tune thresholds on dev only; pass a single --threshold for test.")

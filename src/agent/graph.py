@@ -157,6 +157,10 @@ def build_agent(model, retriever, verifier, verifier_kind="nli"):
                 v["supported"] = bool(v["supported"] and v["direction_matches"] and v["prior_grounded"])
             v["checked_chunks"] = idx
             v["extract_response"] = r["text"]
+        elif verifier_kind == "retry_only":
+            # Ablation: no verification at all. Any parsed answer is accepted; only abstentions
+            # and unparseable drafts trigger re-retrieval. Isolates the effect of retrying.
+            claim, v = None, {"supported": True, "why": "no verification"}
         elif verifier_kind in ("nli", "nli_decomp"):
             claim = build_claim(q, state["parsed"])
             idx = cited_chunks(state["response"], state["chunks"])
