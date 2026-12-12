@@ -1,27 +1,31 @@
+# Python 3.11. Install with:  pip install -r requirements.txt
+# torch is the CPU build (no GPU needed); this line lets pip find it.
+--extra-index-url https://download.pytorch.org/whl/cpu
+
 # Data download and parsing
-requests
-beautifulsoup4
-lxml
-pandas
+requests==2.34.2
+beautifulsoup4==4.15.0
+lxml==6.1.3
+pandas==3.1.1
+numpy==2.4.6
 
 # Retrieval
-chromadb
-ollama
-bm25
+chromadb==1.5.9
+ollama==0.6.3
+rank-bm25==0.2.2
 
 # LLM access (OpenRouter uses the OpenAI-compatible API)
-openai
+openai==3.58.0
+
+# Agent and NLI verifier
+langgraph==1.2.25
+torch==2.15.0+cpu
+transformers==5.25.1
 
 # Config and secrets
-python-dotenv
-pyyaml
+python-dotenv==1.2.4
 
-# Utilities
-tqdm
-ipykernel
-matplotlib
-
-# Agent,verifying
-langgraph
-torch
-transformers
+# Analysis, figures and notebooks
+matplotlib==3.11.2
+tqdm==4.70.1
+ipykernel==7.4.0
